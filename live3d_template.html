@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live magnetic rollers</title>
+<style>
+:root{color-scheme:light;--ink:#1b2226;--soft:#4c575c;--paper:#f3f2ec;--hot:#d9601a;--blue:#1565a8}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:#cfd3cf;color:var(--ink);font:16px/1.45 "Helvetica Neue",Arial,sans-serif;overflow:hidden}
+main{position:relative;flex:1;min-height:0}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+header{position:absolute;left:20px;top:16px;max-width:min(400px,calc(100% - 40px));pointer-events:none}
+h1{font-size:clamp(22px,3vw,32px);line-height:1.05;margin:0 0 8px}
+p{margin:0 0 6px}
+#state{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+#state span{padding:3px 10px;border-radius:4px;background:#fff9;font-size:14px;font-weight:600}
+#state .on{background:var(--hot);color:#fff}#state .mag{background:var(--blue);color:#fff}
+#note{position:absolute;right:16px;bottom:10px;font-size:13px;color:var(--soft);text-align:right;pointer-events:none;max-width:60%;background:#e6e7e1d9;padding:4px 10px;border-radius:4px}
+footer{background:var(--paper);padding:12px 20px 14px;display:grid;gap:10px}
+.row{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center}
+fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+fieldset b{font-size:14px;margin-right:6px}
+button{font:inherit;font-size:15px;min-height:40px;padding:6px 14px;border:1px solid #aeb4ae;border-radius:4px;background:#fff;color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--ink)}
+button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}
+button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+#play{min-width:84px;background:var(--hot);border-color:var(--hot);color:#fff;font-weight:600}
+#time{flex:1 1 200px;accent-color:var(--hot);height:32px}
+output{font-variant-numeric:tabular-nums;font-size:15px;min-width:92px}
+@media(max-width:700px){footer{padding:10px 12px;gap:6px}button{padding:4px 10px;font-size:14px}header p{font-size:14px}#note{display:none}}
+label{font-size:14px;font-weight:600;display:grid;gap:2px;flex:1 1 230px}
+label span{display:flex;justify-content:space-between;gap:8px}label output{min-width:0;font-weight:700}
+input[type=range]{width:100%;height:30px;margin:0}#E{accent-color:var(--hot)}#B,#ang{accent-color:var(--blue)}
+#read{font-size:19px;font-weight:700;margin-top:10px}#range{font-size:14px;color:var(--soft)}#range.out{color:#a3340c;font-weight:600}
+[hidden]{display:none!important}
+</style></head><body>
+<main><canvas id="view" aria-label="3D view of the beads"></canvas>
+<header><h1 id="name">Starting…</h1><p id="what"></p><div id="read"></div><div id="range"></div></header>
+<div id="note">Drag to turn, scroll to zoom, right-drag to move. Floor squares are 100 µm.<br>The painted band turns as if a bead rolled without slipping. Real beads slip and spin far faster.</div></main>
+<footer>
+<div class="row"><fieldset id="kinds"><b>Show</b></fieldset><fieldset id="views"><b>View</b></fieldset></div>
+<div class="row">
+<label for="E"><span>Electric drive E <output id="Eo"></output></span><input id="E" type="range" min="0" max="2.4" step="0.01"></label><button id="Eb">Drive off</button>
+<label for="B"><span><i id="Bn" style="font-style:normal"></i> <output id="Bo"></output></span><input id="B" type="range" min="0" step="1"></label><button id="Bb">Magnet off</button>
+<label for="ang" id="angl"><span>Magnet direction <output id="ango"></output></span><input id="ang" type="range" min="0" max="360" step="5" value="0"></label></div>
+<div class="row"><button id="play">Pause</button><button id="again">Start again</button><fieldset id="speeds"><b>Speed</b></fieldset><output id="clock"></output></div>
+</footer>
+<script type="text/plain" id="sim">
+/*SIM*/
+</script>
+<script>
+{
+const P=/*P*/{}, A=10.8, CELL=35;
+const $=i=>document.getElementById(i), cv=$('view');
+const gl=cv.getContext('webgl2',{antialias:true,alpha:false});
+const PILE='The magnet pulls the beads to the wall. ';
+const KIND={
+ chains:{label:'Chains',name:'Beads line up into chains',text:'The magnet links beads along the blue arrow, and the drive pushes them apart. Turn the magnet and the chains turn with it.',speed:4,E:.76,B:8,max:20,Bn:'Magnetic field B',ok:(e,b)=>e>=.6&&e<=1.02&&b>=7&&b<=20},
+ vortex:{label:'Vortex',name:'A crowd turns into a vortex',text:'A round magnet holds 600 beads. Switch the drive off and on to reverse them. Orange beads go anticlockwise, blue ones clockwise. The shared turning and the reversal are rules put in by hand.',speed:1,E:1.2,B:20,max:60,Bn:'Field B, 600 µm from the centre',ok:(e,b)=>(e<=.6||e>=1.2&&e<=1.6)&&b==20},
+ '3A':{label:'Pile, field up',name:'A pile against the wall',text:PILE+'Its field points up.',speed:.25,E:1.9,B:190,max:400,Bn:'Field B at the wall',ok:(e,b)=>(e<=.6||e>=1.2&&e<=2.3)&&b==190},
+ '3B':{label:'Pile, field along wall',name:'A pile against the wall',text:PILE+'Its field runs along the wall.',speed:.25,E:1.9,B:190,max:400,Bn:'Field B at the wall',ok:(e,b)=>(e<=.6||e>=1.2&&e<=2.3)&&b==190},
+ '3C':{label:'Pile, field into wall',name:'A pile against the wall',text:PILE+'Its field points into the wall.',speed:.25,E:1.9,B:435,max:600,Bn:'Field B at the wall',ok:(e,b)=>(e<=.6||e>=1.2&&e<=2.3)&&b==435}};
+// ---------- small matrix helpers (column-major)
+const mul=(a,b)=>{const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];o[c*4+r]=s}return o};
+const norm=v=>{const l=Math.hypot(...v)||1;return v.map(x=>x/l)}, cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const persp=(f,as,n,z)=>{const t=1/Math.tan(f/2);return new Float32Array([t/as,0,0,0,0,t,0,0,0,0,(z+n)/(n-z),-1,0,0,2*z*n/(n-z),0])};
+const look=(e,c,u)=>{const z=norm(e.map((x,i)=>x-c[i])),x=norm(cross(u,z)),y=cross(z,x);return new Float32Array([x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,e),-dot(y,e),-dot(z,e),1])};
+
+// ---------- programs
+const prog=(v,f)=>{const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,'#version 300 es\nprecision highp float;\n'+s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(p,h)}gl.linkProgram(p);return p};
+const loc=(p,...n)=>Object.fromEntries(n.map(x=>[x,gl.getUniformLocation(p,x)]));
+const beadP=prog(`layout(location=0)in vec3 v;layout(location=1)in vec3 at;layout(location=2)in vec4 q;layout(location=3)in vec3 col;
+uniform mat4 M;uniform float R;out vec3 n,b,c,w;
+void main(){n=v+2.*cross(q.xyz,cross(q.xyz,v)+q.w*v);b=v;c=col;w=at+R*n;gl_Position=M*vec4(w,1.);}`,
+`in vec3 n,b,c,w;uniform vec3 eye;out vec4 o;
+void main(){vec3 N=normalize(n),B=normalize(b),L=normalize(vec3(-.45,.35,.9)),V=normalize(eye-w);
+float e=fwidth(B.x)+.01,band=1.-smoothstep(.16-e,.16+e,abs(B.x));
+vec3 k=mix(c,c*.28,band);float d=max(dot(N,L),0.);
+float ao=.6+.4*smoothstep(-1.,.4,N.z);
+vec3 s=k*(.38*ao+.78*d)+vec3(.55)*pow(max(dot(N,normalize(L+V)),0.),60.)+.10*pow(1.-max(dot(N,V),0.),3.);
+o=vec4(s,1.);}`);
+const beadU=loc(beadP,'M','R','eye');
+const shP=prog(`layout(location=0)in vec2 v;layout(location=1)in vec3 at;uniform mat4 M;uniform float R;out vec2 u;
+void main(){u=v;gl_Position=M*vec4(at.xy+vec2(.4,-.3)*R+v*R*1.55,.15,1.);}`,
+`in vec2 u;out vec4 o;void main(){float r=length(u);o=vec4(.05,.08,.09,.42*(1.-smoothstep(.25,1.,r)));}`);
+const shU=loc(shP,'M','R');
+const flP=prog(`layout(location=0)in vec3 v;uniform mat4 M;out vec3 w;void main(){w=v;gl_Position=M*vec4(v,1.);}`,
+`in vec3 w;uniform vec4 col;uniform int grid;uniform vec3 mid;uniform float far;out vec4 o;
+void main(){vec4 c=col;if(grid==1){vec2 g=abs(fract(w.xy/100.-.5)-.5)/fwidth(w.xy/100.);float l=1.-min(min(g.x,g.y),1.);
+c.rgb=mix(c.rgb,c.rgb*.80,l);float d=length(w.xy-mid.xy);c.rgb=mix(c.rgb,vec3(.812,.827,.812),smoothstep(.55*far,far,d));}o=c;}`);
+const flU=loc(flP,'M','col','grid','mid','far');
+
+// ---------- bead mesh and buffers
+const vs=[],ix=[],NU=26,NV=16;
+for(let j=0;j<=NV;j++)for(let i=0;i<=NU;i++){const t=Math.PI*j/NV,p=2*Math.PI*i/NU;vs.push(Math.sin(t)*Math.cos(p),Math.sin(t)*Math.sin(p),Math.cos(t))}
+for(let j=0;j<NV;j++)for(let i=0;i<NU;i++){const a=j*(NU+1)+i,b=a+NU+1;ix.push(a,b,a+1,b,b+1,a+1)}
+const buf=(d,t=gl.ARRAY_BUFFER)=>{const b=gl.createBuffer();gl.bindBuffer(t,b);if(d)gl.bufferData(t,d,gl.STATIC_DRAW);return b};
+const inst=buf(), F=10;
+const wire=(l,n,s,o,d)=>{gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,s,o);gl.vertexAttribDivisor(l,d)};
+const beadV=gl.createVertexArray();gl.bindVertexArray(beadV);buf(new Float32Array(vs));wire(0,3,0,0,0);
+gl.bindBuffer(gl.ARRAY_BUFFER,inst);wire(1,3,F*4,0,1);wire(2,4,F*4,12,1);wire(3,3,F*4,28,1);buf(new Uint16Array(ix),gl.ELEMENT_ARRAY_BUFFER);
+const shV=gl.createVertexArray();gl.bindVertexArray(shV);buf(new Float32Array([-1,-1,1,-1,-1,1,1,1]));wire(0,2,0,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,inst);wire(1,3,F*4,0,1);
+const flV=gl.createVertexArray();gl.bindVertexArray(flV);const flB=buf();wire(0,3,0,0,0);
+gl.bindVertexArray(null);
+
+
+// ---------- the simulation runs in a worker, so the picture stays smooth
+const loop=`let s=null,id=0,play=true,speed=1,want=0,was=0,val=0,vt=-1,old=null,spent=0,made=0,real=0;
+const send=()=>{const f=new Float32Array(s.x.length),L=[s.c.Lx*1e6,s.c.Ly*1e6];for(let i=0;i<f.length;i++){let q=s.x[i]*1e6;const l=L[i&1];if(l)q-=l*Math.floor(q/l);f[i]=q}postMessage({x:f,id,t:s.t,val,real,on:s.on},[f.buffer])};
+const gauge=()=>{if(s.kind!='vortex'){if(s.t-vt>.05||s.t<vt||vt<0){val=s.measure();vt=s.t}return}
+ if(!old||s.t<vt){old=s.x.slice();vt=s.t;return}if(s.t-vt<.2)return;let w=0;for(let i=0;i<s.n;i++){const X=s.x[2*i],Y=s.x[2*i+1];w+=(X*(s.x[2*i+1]-old[2*i+1])-Y*(s.x[2*i]-old[2*i]))/(Math.hypot(X,Y)+1e-12)}
+ val=w/s.n/(s.t-vt)*1e6;old=s.x.slice();vt=s.t};
+const tick=()=>{const now=performance.now();if(s&&play){try{want=Math.min(want+(now-was)/1000*speed,.06*speed);const t0=s.t;
+  while(want>0&&performance.now()-now<24){const k=Math.max(1,Math.min(Math.ceil(want/s.dt),8));s.run(k);want-=k*s.dt}
+  spent+=(now-was)/1000;made+=s.t-t0;if(spent>.5){real=made/spent;spent=made=0}gauge();send()}catch(e){postMessage({id,error:String(e.message||e)});play=false}}
+ was=now;setTimeout(tick,2)};
+onmessage=({data:d})=>{if(d.kind){s=new Live(P,d.kind);id=d.id;want=0;vt=-1;old=null;val=0;s.setB(d.B,d.ang);s.setE(d.E);gauge();send();return}
+ if('E'in d&&s)s.setE(d.E);if('B'in d&&s)s.setB(d.B,d.ang);if('play'in d)play=d.play;if('speed'in d){speed=d.speed;spent=made=0}};was=performance.now();tick();`;
+const W=new Worker(URL.createObjectURL(new Blob(['const P='+JSON.stringify(P)+';\n'+$('sim').textContent+'\n'+loop],{type:'text/javascript'})));
+
+// ---------- state
+let kind,N=0,id=0,pos,last=null,quat,col,playing=true,speed=1,eOn=true,bOn=true,info={t:0,val:0,real:0,on:false},cam={yaw:-.9,pitch:.75,dist:1400,at:[0,0,0]},fly=null,shapes=[];
+const E=()=>eOn?+$('E').value:0,B=()=>bOn?+$('B').value:0,ANG=()=>kind=='chains'?+$('ang').value*Math.PI/180:0;
+const box=(x0,y0,z0,x1,y1,z1)=>{const c=[[x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0],[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]];
+ return[[0,1,2,3],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]].flatMap(([a,b,d,e])=>[c[a],c[b],c[d],c[a],c[d],c[e]]).flat()};
+const arrow=(x,y,z,d,len,w)=>{const s=[-d[1],d[0]],p=(u,v)=>[x+d[0]*u+s[0]*v,y+d[1]*u+s[1]*v,z];const h=len-w*3;
+ return[p(0,-w/2),p(h,-w/2),p(h,w/2),p(0,-w/2),p(h,w/2),p(0,w/2),p(h,-w*1.4),p(len,0),p(h,w*1.4)].flat()};
+
+function scene(){const L=856,blue=[.08,.40,.66,1],s=.35+.65*Math.min(1,B()/KIND[kind].max*2);shapes=[];const g=[.75,.88,.92,.13];
+ if(kind=='chains'){shapes.push({v:box(0,0,CELL,L,L,CELL+4),c:g,glass:1});const a=ANG(),l=230*s,x=L/2,y=-150;if(B())shapes.push({v:arrow(x-Math.cos(a)*l/2,y-Math.sin(a)*l/2,1,[Math.cos(a),Math.sin(a)],l,16),c:blue})}
+ else if(kind=='vortex'){shapes.push({v:box(-460,-460,CELL,460,460,CELL+4),c:g,glass:1});
+  if(B())for(let i=0;i<8;i++){const a=i*Math.PI/4;shapes.push({v:arrow(440*Math.cos(a),440*Math.sin(a),1,[-Math.cos(a),-Math.sin(a)],90*s,11),c:blue})}}
+ else{shapes=[{v:box(-30,-20,0,0,420,CELL+4),c:[.36,.42,.44,1]},{v:box(0,-20,CELL,1200,420,CELL+4),c:g,glass:1}];if(B())shapes.push({v:arrow(520,-70,1,[-1,0],330*s,16),c:blue})}
+ for(const q of shapes)q.v=new Float32Array(q.v)}
+const HOME={vortex:{at:[0,0,0],r:450},chains:{at:[428,370,0],r:620}},home=()=>HOME[kind]||{at:[290,200,0],r:440};
+const fit=r=>r/Math.min(1,cv.clientWidth/cv.clientHeight)*2.5;
+const mark=(i,v)=>{for(const b of $(i).querySelectorAll('button'))b.setAttribute('aria-pressed',b.dataset.v==v)};
+function near(){let b=0,bd=1e9;for(let i=0;i<N;i++){const d=Math.hypot(pos[2*i]-428,pos[2*i+1]-428);if(d<bd){bd=d;b=i}}return[pos[2*b],pos[2*b+1]]}
+function view(v){const h=home(),pile=kind[0]=='3';
+ fly=v=='top'?{yaw:-Math.PI/2-(pile?Math.PI/2:0),pitch:1.56,dist:fit(h.r)*1.05,at:h.at}:v=='close'?{yaw:pile?-2.5:-1,pitch:.22,dist:230,at:pile?[150,200,12]:kind=='vortex'?[150,-60,12]:[...(pos?near():[428,428]),12]}:{yaw:pile?-2.55:-1.1,pitch:.68,dist:fit(h.r)*.95,at:h.at};mark('views',v)}
+function show(){const K=KIND[kind],e=E(),b=B();$('Eo').textContent=(+$('E').value).toFixed(2)+' V/µm'+(eOn?'':' (off)');$('Bo').textContent=$('B').value+' mT'+(bOn?'':' (off)');$('ango').textContent=$('ang').value+'°';
+ $('Eb').textContent=eOn?'Drive off':'Drive on';$('Bb').textContent=bOn?'Magnet off':'Magnet on';
+ const ok=K.ok(e,b),r=$('range');r.className=ok?'':'out';r.textContent=(e<=.6?'Below 0.6 V/µm the beads do not roll. ':'')+(ok?'In the range compared with the paper.':'Not compared with the paper here: treat as a guess.')}
+const field=()=>{W.postMessage({B:B(),ang:ANG()});scene();show()},drive=()=>{W.postMessage({E:E()});show()};
+function start(){N=P.cases[kind].n;last=null;pos=null;quat=new Float32Array(4*N);col=new Float32Array(3*N);
+ for(let i=0;i<N;i++){const q=[0,0,0,0].map(()=>Math.random()-.5),l=Math.hypot(...q);quat.set(q.map(x=>x/l),4*i);col.set([.93,.50,.16],3*i)}
+ W.postMessage({kind,id:++id,E:E(),B:B(),ang:ANG()});scene();show()}
+function setSpeed(v){speed=+v;mark('speeds',v);W.postMessage({speed})}
+function choose(k,e,b){kind=k;const K=KIND[k];eOn=bOn=true;$('B').max=K.max;$('E').value=e||K.E;$('B').value=b||K.B;$('ang').value=0;$('angl').hidden=k!='chains';$('Bn').textContent=K.Bn;
+ $('name').textContent=K.name;$('what').textContent=K.text;mark('kinds',k);setSpeed(K.speed);start();view('angle')}
+const wrap=(d,L)=>L?d-L*Math.round(d/L):d;
+W.onerror=e=>{$('read').textContent='The simulation stopped: '+e.message};
+W.onmessage=({data:d})=>{if(d.id!=id)return;if(d.error){$('read').textContent='The simulation stopped ('+d.error+'). Press Start again.';return}
+ pos=d.x;info=d;const c=P.cases[kind],L=[c.Lx*1e6,c.Ly*1e6];
+ if(last)for(let i=0;i<N;i++){const dx=wrap(pos[2*i]-last[2*i],L[0]),dy=wrap(pos[2*i+1]-last[2*i+1],L[1]),r=Math.hypot(dx,dy);
+  if(r>1e-4&&r<2*A){const h=r/A/2,s=Math.sin(h)/r,x=-dy*s,y=dx*s,w=Math.cos(h),q=quat,j=4*i,X=q[j],Y=q[j+1],Z=q[j+2],V=q[j+3],o=[w*X+x*V+y*Z,w*Y-x*Z+y*V,w*Z+x*Y-y*X,w*V-x*X-y*Y],m=Math.hypot(...o);for(let k=0;k<4;k++)q[j+k]=o[k]/m}
+  if(kind=='vortex'){const s=pos[2*i]*dy-pos[2*i+1]*dx,g=!d.on||r<1e-4?[.72,.70,.66]:s>0?[.93,.50,.16]:[.20,.47,.78];for(let k=0;k<3;k++)col[3*i+k]+=.2*(g[k]-col[3*i+k])}}
+ last=pos;
+ $('read').textContent=kind=='chains'?Math.round(d.val)+'% of beads in chains of 3 or more':kind=='vortex'?(Math.abs(d.val)<8?'Not turning together':'Turning '+(d.val>0?'anticlockwise':'clockwise')+' at '+Math.abs(d.val).toFixed(0)+' µm/s'):'Pile depth '+Math.round(d.val)+' µm';
+ $('clock').textContent=d.t.toFixed(1)+' s'+(d.real&&d.real<.85*speed?', running at '+d.real.toFixed(2)+'× real speed (the most this computer can do)':'')};
+function draw(){const d=Math.min(devicePixelRatio||1,2),w=Math.round(cv.clientWidth*d),h=Math.round(cv.clientHeight*d);if(cv.width!=w||cv.height!=h){cv.width=w;cv.height=h}
+ gl.viewport(0,0,w,h);gl.clearColor(.812,.827,.812,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+ const cp=Math.cos(cam.pitch),eye=[cam.at[0]+cam.dist*cp*Math.cos(cam.yaw),cam.at[1]+cam.dist*cp*Math.sin(cam.yaw),cam.at[2]+cam.dist*Math.sin(cam.pitch)];
+ const up=[-Math.cos(cam.yaw)*Math.sin(cam.pitch),-Math.sin(cam.yaw)*Math.sin(cam.pitch),cp];
+ const M=mul(persp(.7,w/h,Math.max(4,cam.dist*.02),cam.dist*8+3000),look(eye,cam.at,up)),n=N,I=new Float32Array(n*F);
+ for(let i=0;i<n;i++){I[F*i]=pos[2*i];I[F*i+1]=pos[2*i+1];I[F*i+2]=A;for(let c=0;c<4;c++)I[F*i+3+c]=quat[4*i+c];for(let c=0;c<3;c++)I[F*i+7+c]=col[3*i+c]}
+ gl.bindBuffer(gl.ARRAY_BUFFER,inst);gl.bufferData(gl.ARRAY_BUFFER,I,gl.DYNAMIC_DRAW);
+ const flat=(v,c,g)=>{gl.useProgram(flP);gl.bindVertexArray(flV);gl.bindBuffer(gl.ARRAY_BUFFER,flB);gl.bufferData(gl.ARRAY_BUFFER,v,gl.DYNAMIC_DRAW);gl.uniformMatrix4fv(flU.M,false,M);gl.uniform4fv(flU.col,c);gl.uniform1i(flU.grid,g);const o=home();gl.uniform3fv(flU.mid,o.at);gl.uniform1f(flU.far,o.r*3);gl.drawArrays(gl.TRIANGLES,0,v.length/3)};
+ const o=home().at,S=2600;flat(new Float32Array([o[0]-S,o[1]-S,0,o[0]+S,o[1]-S,0,o[0]+S,o[1]+S,0,o[0]-S,o[1]-S,0,o[0]+S,o[1]+S,0,o[0]-S,o[1]+S,0]),[.875,.875,.845,1],1);
+ for(const s of shapes)if(!s.glass)flat(s.v,s.c,0);
+ gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);
+ gl.useProgram(shP);gl.bindVertexArray(shV);gl.uniformMatrix4fv(shU.M,false,M);gl.uniform1f(shU.R,A);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,n);
+ gl.depthMask(true);gl.disable(gl.BLEND);
+ gl.useProgram(beadP);gl.bindVertexArray(beadV);gl.uniformMatrix4fv(beadU.M,false,M);gl.uniform1f(beadU.R,A);gl.uniform3fv(beadU.eye,eye);gl.drawElementsInstanced(gl.TRIANGLES,ix.length,gl.UNSIGNED_SHORT,0,n);
+ gl.enable(gl.BLEND);gl.depthMask(false);for(const s of shapes)if(s.glass)flat(s.v,s.c,0);gl.depthMask(true);gl.disable(gl.BLEND)}
+
+function tick(){if(fly){let far=0;const k=.1;for(const p of['yaw','pitch','dist']){const d=fly[p]-cam[p];cam[p]+=d*k;far+=Math.abs(d)/(p=='dist'?500:1)}
+  cam.at=cam.at.map((x,i)=>{far+=Math.abs(fly.at[i]-x)/500;return x+(fly.at[i]-x)*k});if(far<.002)fly=null}
+ if(pos)draw();requestAnimationFrame(tick)}
+
+// ---------- controls
+const fill=(i,items,go)=>{$(i).insertAdjacentHTML('beforeend',items.map(([v,l])=>`<button data-v="${v}">${l}</button>`).join(''));$(i).addEventListener('click',e=>{const b=e.target.closest('button');if(b)go(b.dataset.v)})};
+fill('kinds',Object.keys(KIND).map(k=>[k,KIND[k].label]),k=>choose(k));
+fill('speeds',[[.05,'1/20'],[.25,'1/4'],[1,'Real'],[4,'4×']],setSpeed);
+fill('views',[['angle','3D'],['top','Top'],['close','Close-up']],view);
+$('E').oninput=()=>{eOn=true;drive()};$('B').oninput=()=>{bOn=true;field()};$('ang').oninput=field;
+$('Eb').onclick=()=>{eOn=!eOn;drive()};$('Bb').onclick=()=>{bOn=!bOn;field()};$('again').onclick=start;
+const play=p=>{playing=p;$('play').textContent=p?'Pause':'Play';W.postMessage({play:p})};$('play').onclick=()=>play(!playing);
+addEventListener('keydown',e=>{if(e.key==' '&&!/BUTTON|INPUT/.test(e.target.tagName)){e.preventDefault();play(!playing)}});
+const ptr=new Map();cv.oncontextmenu=e=>e.preventDefault();
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY]);fly=null};
+cv.onpointerup=cv.onpointercancel=e=>ptr.delete(e.pointerId);
+const pan=(dx,dy)=>{const s=cam.dist*.73/cv.clientHeight,c=Math.cos(cam.yaw),n=Math.sin(cam.yaw);cam.at=[cam.at[0]+(n*dx-c*dy)*s,cam.at[1]+(-c*dx-n*dy)*s,cam.at[2]]};
+const zoom=f=>{fly=null;cam.dist=Math.min(4000,Math.max(60,cam.dist*f))};
+cv.onpointermove=e=>{const p=ptr.get(e.pointerId);if(!p)return;const dx=e.clientX-p[0],dy=e.clientY-p[1];
+ if(ptr.size==2){const o=[...ptr].find(([i])=>i!=e.pointerId)[1],a=Math.hypot(p[0]-o[0],p[1]-o[1]),b=Math.hypot(e.clientX-o[0],e.clientY-o[1]);if(b>5)zoom(a/b);pan(dx/2,dy/2)}
+ else if(e.buttons&2||e.shiftKey)pan(dx,dy);
+ else{cam.yaw-=dx*.006;cam.pitch=Math.min(1.56,Math.max(.04,cam.pitch+dy*.005))}ptr.set(e.pointerId,[e.clientX,e.clientY])};
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(e.deltaY*.001))},{passive:false});
+
+
+const [k0,e0,b0]=location.hash.slice(1).split('_');                // e.g. #3B_2.3_190
+choose(KIND[k0]?k0:'chains',+e0,+b0);requestAnimationFrame(tick);
+}
+</script></body></html>
